@@ -1,0 +1,14 @@
+.env
+*.db
+*.sqlite3
+__pycache__/
+.venv/
+node_modules/
+.next/
+staging/
+thumbnails_cache/
+backups/
+data/
+models/*.onnx
+.neon
+.env.local

@@ -1,0 +1,14 @@
+# Caddy serves HTTPS automatically. Replace the domain. One host serves both the site and the API,
+# so cookies stay same-origin and large photo uploads are not squeezed through a third-party proxy.
+photos.example.com {
+	encode gzip
+	request_body {
+		max_size 300MB
+	}
+	handle /api/* {
+		reverse_proxy 127.0.0.1:8000
+	}
+	handle {
+		reverse_proxy 127.0.0.1:3000
+	}
+}

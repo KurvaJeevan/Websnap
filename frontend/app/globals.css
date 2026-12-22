@@ -1,0 +1,38 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --c-ivory: 251 248 243;
+  --c-stone: 237 230 218;
+  --c-surface: 255 255 255;
+  --c-ink: 42 40 38;
+  --c-mute: 111 106 98;
+  --c-gold: 169 132 72;
+  --c-gold-soft: 239 227 203;
+  --c-ok: 63 125 88;
+  --c-warn: 183 121 31;
+  --c-bad: 178 58 58;
+}
+
+:root.dark {
+  --c-ivory: 23 22 20;
+  --c-stone: 54 50 44;
+  --c-surface: 34 32 29;
+  --c-ink: 244 239 231;
+  --c-mute: 179 169 155;
+  --c-gold: 204 166 102;
+  --c-gold-soft: 56 47 33;
+  --c-ok: 102 184 134;
+  --c-warn: 224 168 74;
+  --c-bad: 229 115 115;
+}
+
+body { @apply bg-ivory text-ink font-sans antialiased transition-colors; }
+h1, h2, h3 { @apply font-serif; }
+:focus-visible { outline: 2px solid rgb(var(--c-gold)); outline-offset: 2px; }
+.card { @apply rounded-2xl bg-surface border border-stone p-5; }
+.btn { @apply rounded-xl px-4 py-2 text-sm font-medium bg-ink text-ivory hover:opacity-90 disabled:opacity-50; }
+.btn-ghost { @apply rounded-xl px-3 py-1.5 text-sm border border-stone hover:bg-stone disabled:opacity-50; }
+.input { @apply w-full rounded-xl border border-stone bg-surface text-ink px-3 py-2 text-sm; }
+.th { @apply text-left text-xs font-medium text-mute pb-2; }

@@ -1,0 +1,16 @@
+[Unit]
+Description=WedSnap API
+After=network-online.target
+
+[Service]
+User=wedsnap
+WorkingDirectory=/opt/wedsnap/backend
+EnvironmentFile=-/opt/wedsnap/backend/.env
+ExecStart=/opt/wedsnap/backend/.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
