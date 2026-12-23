@@ -54,7 +54,15 @@ class GoogleDriveStorage(PhotoStorage):
 
     def __init__(self, db: Session):
         self.db = db
-        raw = get_setting(db, "drive_token")
+        try:
+            raw = get_setting(db, "drive_token")
+        except Exception as e:  # noqa: BLE001  (e.g. InvalidToken if SECRET_KEY changed)
+            log.warning("Could not decrypt drive_token (%s); reconnect required.", type(e).__name__)
+            set_setting(db, "drive_needs_reconnect", "1")
+            raise StorageAuthError(
+                "Saved Google Drive token could not be decrypted (SECRET_KEY changed?). "
+                "Please reconnect Google Drive."
+            ) from e
         if not raw:
             raise StorageUnavailable("Google Drive is not connected.")
         if get_setting(db, "drive_needs_reconnect") == "1":

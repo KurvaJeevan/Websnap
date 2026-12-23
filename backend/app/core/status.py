@@ -31,11 +31,19 @@ def face_status() -> dict:
 
 def drive_info(db: Session, with_quota: bool = False) -> dict:
     configured = bool(settings.google_client_id and settings.google_client_secret)
-    connected = bool(get_setting(db, "drive_token"))
-    needs = get_setting(db, "drive_needs_reconnect") == "1"
+    token_error = None
+    try:
+        connected = bool(get_setting(db, "drive_token"))
+    except Exception as e:  # noqa: BLE001  (e.g. InvalidToken if SECRET_KEY changed)
+        connected = False
+        token_error = (
+            "Saved Google Drive token could not be decrypted (SECRET_KEY changed?). "
+            "Reconnect Google Drive."
+        )
+    needs = get_setting(db, "drive_needs_reconnect") == "1" or bool(token_error)
     info = {"configured": configured, "connected": connected, "needs_reconnect": needs,
             "account_email": get_setting(db, "drive_account_email"), "mode": get_setting(db, "storage_mode"),
-            "quota": None, "quota_error": None}
+            "quota": None, "quota_error": token_error}
     if with_quota and connected and not needs:
         now = utcnow()
         cached = _quota_mem.get("q")
