@@ -10,8 +10,8 @@ const LABEL = {
   failed: "Needs attention",
 };
 const FAILED_TAB = "failed_uploads";
-const BATCH = 10;
-const BATCH_MAX_BYTES = 100 * 1024 * 1024; // Keep each request well below the 300 MB proxy/Caddy cap
+const BATCH = 3;
+const BATCH_MAX_BYTES = 25 * 1024 * 1024; // Gentle batches keep peak RAM well under 512 MB on free hosting
 
 function fmtSize(bytes) {
   if (bytes >= 1e6) return `${(bytes / 1e6).toFixed(1)} MB`;

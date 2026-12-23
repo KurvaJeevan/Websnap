@@ -16,9 +16,18 @@ MAX_EDGE = 2048
 MAX_FACES = 100
 
 
-def _load_bgr(source, max_edge=MAX_EDGE) -> np.ndarray:
+def _load_bgr(source, max_edge: int | None = None) -> np.ndarray:
+    if max_edge is None:
+        max_edge = settings.face_max_edge
     with Image.open(source if isinstance(source, (str, Path)) else io.BytesIO(source)) as im:
-        im = ImageOps.exif_transpose(im).convert("RGB")
+        # Ask libjpeg to decode at reduced resolution (huge RAM savings on 24-40 MP photos).
+        try:
+            im.draft("RGB", (max_edge, max_edge))
+        except Exception:
+            pass
+        im = ImageOps.exif_transpose(im)
+        if im.mode != "RGB":
+            im = im.convert("RGB")
         im.thumbnail((max_edge, max_edge), Image.LANCZOS)
         return np.ascontiguousarray(np.asarray(im)[:, :, ::-1])
 
@@ -77,7 +86,7 @@ class OpenCVFaceService:
 
     def process_image(self, path) -> list[Face]:
         """All usable faces in one photograph (multiple faces allowed)."""
-        return self._faces(_load_bgr(path), settings.face_min_score)
+        return self._faces(_load_bgr(path, settings.face_max_edge), settings.face_min_score)
 
     def embed_selfie(self, data: bytes) -> Face:
         """Exactly one main face. Raises NoFaceError / MultipleFacesError so the guest can retry."""

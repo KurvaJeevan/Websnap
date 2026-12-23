@@ -16,6 +16,7 @@ class Settings(BaseSettings):
     face_match_threshold: float = 0.363   # cosine; OpenCV's documented SFace threshold
     face_min_score: float = 0.7
     face_min_size_px: int = 40
+    face_max_edge: int = 1280             # 1280 saves ~140 MB RAM vs 2048 in YuNet ONNX (raise on larger servers)
     signed_url_ttl_minutes: int = 120
     worker_embedded: bool = False         # run the worker inside the API process (handy on a laptop)
     upload_workers: int = 1               # bounded for 512 MB RAM; raise to 4 on a larger server/laptop

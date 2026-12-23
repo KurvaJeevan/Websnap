@@ -115,8 +115,12 @@ def get_mime_type(src):
 
 
 def render_jpeg(src, edge: int, quality: int = 84) -> bytes:
-    """Create browser-compatible JPEG previews."""
+    """Create browser-compatible JPEG previews with low peak memory usage."""
     with Image.open(src) as im:
+        try:
+            im.draft("RGB", (edge, edge))
+        except Exception:
+            pass
         im = ImageOps.exif_transpose(im)
 
         # Preserve transparency against a white background.
@@ -125,7 +129,7 @@ def render_jpeg(src, edge: int, quality: int = 84) -> bytes:
             background = Image.new("RGB", rgba.size, (255, 255, 255))
             background.paste(rgba, mask=rgba.getchannel("A"))
             im = background
-        else:
+        elif im.mode != "RGB":
             im = im.convert("RGB")
 
         im.thumbnail((edge, edge), Image.Resampling.LANCZOS)
@@ -144,17 +148,24 @@ def derivative_path(wedding_id: str, photo_id: str, kind: str) -> Path:
 
 
 def write_derivatives_pair(wedding_id: str, photo_id: str, src, quality: int = 84) -> tuple[bytes, bytes]:
-    """Generate and return (thumb_bytes, preview_bytes) in a single decode pass."""
+    """Generate and return (thumb_bytes, preview_bytes) in a single low-RAM decode pass."""
     out: dict[str, bytes] = {}
+    max_edge = max(EDGES.values())
     with Image.open(src) as im:
+        try:
+            im.draft("RGB", (max_edge, max_edge))
+        except Exception:
+            pass
         im = ImageOps.exif_transpose(im)
         if im.mode in ("RGBA", "LA") or "transparency" in im.info:
             rgba = im.convert("RGBA")
             background = Image.new("RGB", rgba.size, (255, 255, 255))
             background.paste(rgba, mask=rgba.getchannel("A"))
             rgb = background
-        else:
+        elif im.mode != "RGB":
             rgb = im.convert("RGB")
+        else:
+            rgb = im
 
         # Largest edge first so the thumbnail reuses the already-decoded preview image.
         for kind, edge in sorted(EDGES.items(), key=lambda kv: -kv[1]):

@@ -246,9 +246,13 @@ def do_faces(db: Session, job: ProcessingJob):
             except Exception as e:  # noqa: BLE001
                 log.warning("Derivative generation skipped for %s: %s", photo.id, e)
         # Step 2: face detection & encrypted embeddings.
+        # Reuse the already-created 1600px preview JPEG when available instead of re-decoding
+        # the full 24-40 MP original (cuts peak RAM drastically on 512 MB instances).
         photo.processing_status = "face_processing"
         db.commit()
-        faces = svc.process_image(path)
+        preview_path = images.derivative_path(photo.wedding_id, photo.id, "preview")
+        detect_src = preview_path if preview_path.exists() else path
+        faces = svc.process_image(detect_src)
     finally:
         if is_temp:
             path.unlink(missing_ok=True)
