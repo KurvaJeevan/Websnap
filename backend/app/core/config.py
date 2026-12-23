@@ -18,6 +18,9 @@ class Settings(BaseSettings):
     face_min_size_px: int = 40
     signed_url_ttl_minutes: int = 120
     worker_embedded: bool = False         # run the worker inside the API process (handy on a laptop)
+    upload_workers: int = 1               # bounded for 512 MB RAM; raise to 4 on a larger server/laptop
+    face_workers: int = 1                 # bounded for 512 MB RAM; raise to 2 on a larger server/laptop
+    job_lease_seconds: int = 300          # reclaim crashed/stalled jobs after 5 minutes
     max_attempts: int = 8
     google_client_id: str = ""
     google_client_secret: str = ""

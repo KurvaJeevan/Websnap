@@ -39,6 +39,14 @@ class LocalFolderStorage(PhotoStorage):
         dest.write_bytes(data)
         return dest.relative_to(self.base).as_posix()
 
+    def upload_preview(self, wedding, data, stored_name):
+        if not _SAFE.match(stored_name):
+            raise StorageError("Unsafe file name.")
+        stem = Path(stored_name).stem
+        dest = self._dir(wedding, "Thumbnails") / f"{stem}_preview.jpg"
+        dest.write_bytes(data)
+        return dest.relative_to(self.base).as_posix()
+
     def _resolve(self, ref: str) -> Path:
         p = (self.base / ref).resolve()
         if self.base not in p.parents:  # path traversal guard

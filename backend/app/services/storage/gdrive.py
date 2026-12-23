@@ -151,15 +151,16 @@ class GoogleDriveStorage(PhotoStorage):
         return self._run(go)
 
     # -- files -------------------------------------------------------------------------------
-    def upload_original(self, wedding, src_path, stored_name):
+    def upload_original(self, wedding, src_path, stored_name, check_existing: bool = True):
         from googleapiclient.http import MediaFileUpload
 
         def go():
-            # Idempotent: if an earlier attempt finished uploading but we crashed before saving, reuse it.
-            q = f"appProperties has {{ key='wedsnap_name' and value='{stored_name}' }} and trashed=false"
-            hit = self._svc().files().list(q=q, fields="files(id)", pageSize=1).execute().get("files", [])
-            if hit:
-                return hit[0]["id"]
+            # Only check Drive for an existing copy on retries (saves a full API round-trip per new photo).
+            if check_existing:
+                q = f"appProperties has {{ key='wedsnap_name' and value='{stored_name}' }} and trashed=false"
+                hit = self._svc().files().list(q=q, fields="files(id)", pageSize=1).execute().get("files", [])
+                if hit:
+                    return hit[0]["id"]
             mime_type = mimetypes.guess_type(stored_name)[0] or "application/octet-stream"
             use_resumable = os.path.getsize(src_path) > RESUMABLE_THRESHOLD_BYTES
             media = MediaFileUpload(
@@ -184,9 +185,22 @@ class GoogleDriveStorage(PhotoStorage):
         from googleapiclient.http import MediaIoBaseUpload
 
         def go():
-            media = MediaIoBaseUpload(io.BytesIO(data), mimetype="image/jpeg")
+            media = MediaIoBaseUpload(io.BytesIO(data), mimetype="image/jpeg", resumable=False)
             return self._svc().files().create(
                 body={"name": stored_name, "parents": [wedding.drive_thumbnails_folder_id]},
+                media_body=media, fields="id").execute()["id"]
+        return self._run(go)
+
+    def upload_preview(self, wedding, data, stored_name):
+        from googleapiclient.http import MediaIoBaseUpload
+
+        stem = os.path.splitext(stored_name)[0]
+        preview_name = f"{stem}_preview.jpg"
+
+        def go():
+            media = MediaIoBaseUpload(io.BytesIO(data), mimetype="image/jpeg", resumable=False)
+            return self._svc().files().create(
+                body={"name": preview_name, "parents": [wedding.drive_thumbnails_folder_id]},
                 media_body=media, fields="id").execute()["id"]
         return self._run(go)
 

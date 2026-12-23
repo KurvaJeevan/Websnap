@@ -116,7 +116,12 @@ class Photo(Base):
     size_bytes: Mapped[int] = mapped_column(Integer, default=0)
     width: Mapped[int | None] = mapped_column(Integer)
     height: Mapped[int | None] = mapped_column(Integer)
-    status: Mapped[str] = mapped_column(String(20), default="pending")  # pending|uploaded|processed|failed
+    status: Mapped[str] = mapped_column(String(20), default="pending")  # legacy synced status: pending|uploaded|processed|failed
+    upload_status: Mapped[str] = mapped_column(String(20), default="pending", server_default="pending")  # pending|uploading|uploaded|failed
+    processing_status: Mapped[str] = mapped_column(String(20), default="pending", server_default="pending")  # pending|thumbnail_processing|face_processing|completed|failed
+    guest_status: Mapped[str] = mapped_column(String(20), default="waiting", server_default="waiting")  # waiting|ready|hidden
+    thumbnail_file_id: Mapped[str | None] = mapped_column(String(100))
+    preview_file_id: Mapped[str | None] = mapped_column(String(100))
     storage_backend: Mapped[str] = mapped_column(String(20), default="local", server_default="local")  # drive|local
     local_path: Mapped[str | None] = mapped_column(String(500))
     faces_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
@@ -124,7 +129,11 @@ class Photo(Base):
     processed_at: Mapped[datetime | None] = mapped_column(DateTime)
     uploaded_by: Mapped[str | None] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
-    __table_args__ = (UniqueConstraint("wedding_id", "content_hash"), Index("ix_photos_wedding_status", "wedding_id", "status"))
+    __table_args__ = (
+        UniqueConstraint("wedding_id", "content_hash"),
+        Index("ix_photos_wedding_status", "wedding_id", "status"),
+        Index("ix_photos_wedding_guest_status", "wedding_id", "guest_status"),
+    )
 
 
 class FaceEmbedding(Base):
@@ -164,11 +173,18 @@ class UploadJob(Base):
     id: Mapped[str] = pk()
     photo_id: Mapped[str] = mapped_column(ForeignKey("photos.id", ondelete="CASCADE"))
     state: Mapped[str] = mapped_column(String(20), default="queued")
+    priority: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     next_retry_at: Mapped[datetime | None] = mapped_column(DateTime)
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime)
+    worker_id: Mapped[str | None] = mapped_column(String(64))
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime)
     last_error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime | None] = mapped_column(DateTime, default=utcnow)
-    __table_args__ = (Index("ix_upload_jobs_state_retry", "state", "next_retry_at"),)
+    __table_args__ = (
+        Index("ix_upload_jobs_state_retry", "state", "next_retry_at"),
+        Index("ix_upload_jobs_state_lease", "state", "locked_until"),
+    )
 
 
 class ProcessingJob(Base):
@@ -177,11 +193,18 @@ class ProcessingJob(Base):
     photo_id: Mapped[str] = mapped_column(ForeignKey("photos.id", ondelete="CASCADE"))
     type: Mapped[str] = mapped_column(String(30))
     state: Mapped[str] = mapped_column(String(20), default="queued")
+    priority: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     last_error: Mapped[str | None] = mapped_column(Text)
     next_retry_at: Mapped[datetime | None] = mapped_column(DateTime)
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime)
+    worker_id: Mapped[str | None] = mapped_column(String(64))
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime)
     created_at: Mapped[datetime | None] = mapped_column(DateTime, default=utcnow)
-    __table_args__ = (Index("ix_proc_jobs_state", "state"),)
+    __table_args__ = (
+        Index("ix_proc_jobs_state", "state"),
+        Index("ix_proc_jobs_state_lease", "state", "locked_until"),
+    )
 
 
 class AuditLog(Base):

@@ -36,8 +36,12 @@ SUPPORTED_FORMATS = {
     "AVIF": (".avif", "image/avif"),
 }
 
-def inspect_image(path) -> tuple[int, int]:
-    """Validate image content, format and dimensions."""
+def inspect_image(path, decode_pixels: bool = True) -> tuple[int, int]:
+    """Validate image content, format and dimensions.
+
+    Pass decode_pixels=False inside HTTP upload requests to avoid decoding huge
+    24-40 MP images into RAM on low-memory instances (the worker decodes fully).
+    """
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
@@ -55,9 +59,10 @@ def inspect_image(path) -> tuple[int, int]:
 
                 im.verify()
 
-            # Reopen and fully decode the image.
-            with Image.open(path) as im:
-                im.load()
+            if decode_pixels:
+                # Reopen and fully decode the image (used by worker/small-asset endpoints).
+                with Image.open(path) as im:
+                    im.load()
 
             return w, h
 
@@ -138,17 +143,34 @@ def derivative_path(wedding_id: str, photo_id: str, kind: str) -> Path:
     return Path(settings.cache_dir) / wedding_id / f"{photo_id}_{kind}.jpg"
 
 
+def write_derivatives_pair(wedding_id: str, photo_id: str, src, quality: int = 84) -> tuple[bytes, bytes]:
+    """Generate and return (thumb_bytes, preview_bytes) in a single decode pass."""
+    out: dict[str, bytes] = {}
+    with Image.open(src) as im:
+        im = ImageOps.exif_transpose(im)
+        if im.mode in ("RGBA", "LA") or "transparency" in im.info:
+            rgba = im.convert("RGBA")
+            background = Image.new("RGB", rgba.size, (255, 255, 255))
+            background.paste(rgba, mask=rgba.getchannel("A"))
+            rgb = background
+        else:
+            rgb = im.convert("RGB")
+
+        # Largest edge first so the thumbnail reuses the already-decoded preview image.
+        for kind, edge in sorted(EDGES.items(), key=lambda kv: -kv[1]):
+            rgb.thumbnail((edge, edge), Image.Resampling.LANCZOS)
+            buf = io.BytesIO()
+            rgb.save(buf, "JPEG", quality=quality, optimize=True)
+            data = buf.getvalue()
+            p = derivative_path(wedding_id, photo_id, kind)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(data)
+            out[kind] = data
+
+    return out["thumb"], out["preview"]
+
+
 def write_derivatives(wedding_id: str, photo_id: str, src) -> bytes:
-    """Generate thumbnail and preview derivatives."""
-    thumb = None
-
-    for kind, edge in EDGES.items():
-        data = render_jpeg(src, edge)
-        p = derivative_path(wedding_id, photo_id, kind)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_bytes(data)
-
-        if kind == "thumb":
-            thumb = data
-
+    """Generate preview and thumbnail in a single decode pass; returns thumb JPEG bytes."""
+    thumb, _ = write_derivatives_pair(wedding_id, photo_id, src)
     return thumb

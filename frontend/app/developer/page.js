@@ -103,7 +103,13 @@ export default function DeveloperDashboard() {
               <div key={l} className="rounded-xl bg-white/5 py-4"><div className="font-serif text-3xl">{v}</div><div className="text-xs text-[#FBF8F3]/60 mt-1">{l}</div></div>
             ))}
           </div>
-          <p className="mt-3 text-xs text-[#FBF8F3]/50">Disk free: {ov?.disk_free_gb} GB</p>
+          <p className="mt-3 text-xs text-[#FBF8F3]/50">
+            Disk free: {ov?.disk_free_gb} GB
+            {ov?.memory_mb ? ` · Peak RAM: ${ov.memory_mb} MB` : ""}
+            {ov?.queue?.upload_workers ? ` · Workers: ${ov.queue.upload_workers} upload / ${ov.queue.face_workers} face` : ""}
+            {ov?.queue?.oldest_upload_age_s ? ` · Oldest upload: ${ov.queue.oldest_upload_age_s}s` : ""}
+            {ov?.queue?.oldest_face_age_s ? ` · Oldest face job: ${ov.queue.oldest_face_age_s}s` : ""}
+          </p>
           {fails.length > 0 && (
             <div className="mt-3 max-h-48 overflow-auto text-xs">
               {fails.map((f, i) => <div key={i} className="border-t border-white/10 py-1.5"><span className="text-amber-300">{f.kind}</span> · {f.folder} · {f.attempts} tries<div className="text-[#FBF8F3]/60">{f.error}</div></div>)}

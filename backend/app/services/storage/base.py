@@ -27,6 +27,9 @@ class PhotoStorage(ABC):
     @abstractmethod
     def upload_thumbnail(self, wedding, data: bytes, stored_name: str) -> str | None: ...
 
+    def upload_preview(self, wedding, data: bytes, stored_name: str) -> str | None:
+        return None
+
     @abstractmethod
     def read_original(self, ref: str) -> bytes: ...
 

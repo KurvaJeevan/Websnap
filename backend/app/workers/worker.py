@@ -2,9 +2,12 @@
 Run separately:  python -m app.workers.worker
 Design rules: nothing is ever lost (Drive/model outages just re-queue), every job is idempotent,
 and failures back off exponentially before being marked failed for a human to retry."""
+import gc
 import json
 import logging
+import os
 import shutil
+import socket
 import tempfile
 import threading
 import time
@@ -28,9 +31,8 @@ from app.services.storage.base import StorageError, StorageUnavailable
 
 log = logging.getLogger("wedsnap.worker")
 WAIT_UNAVAILABLE = timedelta(seconds=30)
-UPLOAD_WORKERS = 4  # concurrent Drive uploads so weak networks don't stall the queue
-FACE_WORKERS = 2    # decode/resize runs in parallel; OpenCV inference is lock-guarded
 IDLE_SLEEP_S = 0.5
+WORKER_ID = f"{socket.gethostname()}-{os.getpid()}"
 _claim_lock = threading.Lock()
 _folder_lock = threading.Lock()
 
@@ -44,27 +46,64 @@ def _backoff(attempts: int) -> timedelta:
 
 
 def _claim(db: Session, model):
-    with _claim_lock:
+    """Claim one queued job (or reclaim an expired running lease) atomically.
+
+    Uses PostgreSQL SELECT ... FOR UPDATE SKIP LOCKED when running on Postgres,
+    and falls back to an in-process lock on SQLite.
+    """
+    is_pg = db.bind is not None and db.bind.dialect.name == "postgresql"
+    lease = timedelta(seconds=max(settings.job_lease_seconds, 30))
+
+    def _pick():
         now = utcnow()
-        job = (db.query(model).filter(model.state == "queued")
-               .filter(or_(model.next_retry_at.is_(None), model.next_retry_at <= now))
-               .order_by(model.created_at).first())
+        q = (
+            db.query(model)
+            .filter(
+                or_(
+                    (model.state == "queued") & (or_(model.next_retry_at.is_(None), model.next_retry_at <= now)),
+                    (model.state == "running") & model.locked_until.isnot(None) & (model.locked_until < now),
+                )
+            )
+            .order_by(model.priority.desc(), model.created_at)
+        )
+        if is_pg:
+            q = q.with_for_update(skip_locked=True)
+        job = q.first()
         if job:
+            if job.state == "running":
+                log.warning("Reclaiming expired lease on job %s (was held by %s)", job.id, job.worker_id)
             job.state = "running"
+            job.worker_id = WORKER_ID
+            job.locked_until = now + lease
             db.commit()
         return job
+
+    if is_pg:
+        return _pick()
+    with _claim_lock:
+        return _pick()
 
 
 def _fail_or_retry(db, job, photo, err: Exception):
     job.attempts += 1
     job.last_error = str(err)[:500]
+    job.locked_until = None
+    job.worker_id = None
     if isinstance(err, Permanent) or job.attempts >= settings.max_attempts:
         job.state = "failed"
+        job.completed_at = utcnow()
         if photo:
             photo.status = "failed"
+            if isinstance(job, UploadJob):
+                photo.upload_status = "failed"
+            else:
+                photo.processing_status = "failed"
+            photo.guest_status = "waiting"
         log.error("Job %s failed permanently: %s", job.id, err)
     else:
         job.state, job.next_retry_at = "queued", utcnow() + _backoff(job.attempts)
+        if photo and isinstance(job, UploadJob) and photo.upload_status == "uploading":
+            photo.upload_status = "pending"
         log.warning("Job %s will retry in %s: %s", job.id, _backoff(job.attempts), err)
     db.commit()
 
@@ -72,6 +111,8 @@ def _fail_or_retry(db, job, photo, err: Exception):
 def _wait(db, job, err: Exception, delay=WAIT_UNAVAILABLE):
     """Service unavailable: keep the job queued without using up attempts."""
     job.state, job.next_retry_at, job.last_error = "queued", utcnow() + delay, str(err)[:500]
+    job.locked_until = None
+    job.worker_id = None
     db.commit()
     log.info("Waiting (%s): %s", job.id, err)
 
@@ -87,47 +128,56 @@ def stored_name(photo: Photo) -> str:
     return f"{photo.id}{extension}"
 
 
-# ---- upload ---------------------------------------------------------------------------------
+# ---- Queue 1: upload original to storage ----------------------------------------------------
 def do_upload(db: Session, job: UploadJob):
     photo = db.get(Photo, job.photo_id)
     if photo is None:
         job.state = "done"
+        job.locked_until = None
+        job.completed_at = utcnow()
         return
     wedding = db.get(Wedding, photo.wedding_id)
     staged = images.staging_path(photo.wedding_id, photo.id)
     already = photo.drive_file_id or photo.local_path
-    thumb = None
     if not already:
         if not staged.exists():
             raise Permanent("The staged file is missing. Please upload this photo again.")
-        thumb = images.write_derivatives(photo.wedding_id, photo.id, staged)  # 1. thumbnails first
-        storage = get_storage(db)                                             # may raise StorageUnavailable
+        photo.upload_status = "uploading"
+        db.commit()
+        storage = get_storage(db)                                         # may raise StorageUnavailable
         with _folder_lock:
-            # Refresh so concurrent upload threads reuse folders created by the first thread.
             db.refresh(wedding)
             updates = storage.ensure_wedding_folders(wedding)
             if updates:
                 for k, v in updates.items():
                     setattr(wedding, k, v)
                 db.commit()
-        ref = storage.upload_original(wedding, str(staged), stored_name(photo))  # 2. original
+        name = stored_name(photo)
+        # Skip the extra Drive lookup round-trip on first attempt; run it only on retries.
+        if storage.name == "drive" and job.attempts == 0:
+            try:
+                ref = storage.upload_original(wedding, str(staged), name, check_existing=False)
+            except TypeError:
+                ref = storage.upload_original(wedding, str(staged), name)
+        else:
+            ref = storage.upload_original(wedding, str(staged), name)
         photo.storage_backend = storage.name
         if storage.name == "drive":
             photo.drive_file_id = ref
         else:
             photo.local_path = ref
-        try:                                                                  # 3. thumbnail mirror (best effort)
-            storage.upload_thumbnail(wedding, thumb, stored_name(photo))
-        except (StorageUnavailable, StorageError) as e:
-            log.warning("Thumbnail mirror skipped for %s: %s", photo.id, e)
-    photo.status = "uploaded"
-    job.state, job.last_error = "done", None
+    photo.upload_status = "uploaded"
+    if photo.status == "pending":
+        photo.status = "uploaded"
+    job.state, job.last_error, job.locked_until, job.worker_id, job.completed_at = (
+        "done", None, None, None, utcnow()
+    )
     if not db.query(ProcessingJob).filter_by(photo_id=photo.id, type="faces").first():
         db.add(ProcessingJob(photo_id=photo.id, type="faces", state="queued"))
     db.commit()
 
 
-# ---- face processing ---------------------------------------------------------------------
+# ---- Queue 2: post-storage processing (thumbnails/previews -> faces -> guest ready) ---------
 def _local_copy(db: Session, photo: Photo):
     staged = images.staging_path(photo.wedding_id, photo.id)
     if staged.exists():
@@ -140,14 +190,45 @@ def _local_copy(db: Session, photo: Photo):
     return Path(tmp.name), True
 
 
+def _persist_derivatives(db: Session, photo: Photo, wedding: Wedding, path: Path):
+    """Generate thumb+preview in ONE decode pass and persist IDs so the Guest server never resizes."""
+    thumb_bytes, preview_bytes = images.write_derivatives_pair(photo.wedding_id, photo.id, path)
+    if photo.thumbnail_file_id and photo.preview_file_id:
+        return
+    try:
+        storage = get_storage(db, photo.storage_backend)
+        with _folder_lock:
+            db.refresh(wedding)
+            updates = storage.ensure_wedding_folders(wedding)
+            if updates:
+                for k, v in updates.items():
+                    setattr(wedding, k, v)
+                db.commit()
+        name = stored_name(photo)
+        if not photo.thumbnail_file_id:
+            photo.thumbnail_file_id = storage.upload_thumbnail(wedding, thumb_bytes, name)
+        if not photo.preview_file_id:
+            photo.preview_file_id = storage.upload_preview(wedding, preview_bytes, name)
+        db.commit()
+    except (StorageUnavailable, StorageError) as e:
+        log.warning("Persistent derivative upload skipped for %s: %s", photo.id, e)
+    finally:
+        del thumb_bytes, preview_bytes
+
+
 def do_faces(db: Session, job: ProcessingJob):
     photo = db.get(Photo, job.photo_id)
     if photo is None:
         job.state = "done"
+        job.locked_until = None
+        job.completed_at = utcnow()
         return
     wedding = db.get(Wedding, photo.wedding_id)
     if wedding.biometrics_purged_at:
-        job.state, job.last_error = "skipped", "Face data was purged for this event."
+        job.state, job.last_error, job.locked_until, job.worker_id, job.completed_at = (
+            "skipped", "Face data was purged for this event.", None, None, utcnow()
+        )
+        photo.processing_status = "completed"
         db.commit()
         return
     svc = get_face_service()
@@ -156,18 +237,36 @@ def do_faces(db: Session, job: ProcessingJob):
         raise FaceUnavailable(msg)
     path, is_temp = _local_copy(db, photo)
     try:
+        # Step 1: thumbnails & previews (single decode) persisted for the separate Guest server.
+        if not images.derivative_path(photo.wedding_id, photo.id, "thumb").exists() or not photo.preview_file_id:
+            photo.processing_status = "thumbnail_processing"
+            db.commit()
+            try:
+                _persist_derivatives(db, photo, wedding, path)
+            except Exception as e:  # noqa: BLE001
+                log.warning("Derivative generation skipped for %s: %s", photo.id, e)
+        # Step 2: face detection & encrypted embeddings.
+        photo.processing_status = "face_processing"
+        db.commit()
         faces = svc.process_image(path)
     finally:
         if is_temp:
             path.unlink(missing_ok=True)
+        gc.collect()
     db.query(FaceEmbedding).filter_by(photo_id=photo.id).delete()
     now = utcnow()
     for f in faces:
         db.add(FaceEmbedding(photo_id=photo.id, wedding_id=photo.wedding_id, bbox=json.dumps([round(x, 4) for x in f.bbox]),
                              quality=f.score, embedding=matcher.encode_embedding(f.embedding),
                              model_version=svc.version, created_at=now))
-    photo.faces_count, photo.status, photo.processed_at = len(faces), "processed", now
-    job.state, job.last_error = "done", None
+    photo.faces_count = len(faces)
+    photo.processed_at = now
+    photo.processing_status = "completed"
+    photo.guest_status = "ready"
+    photo.status = "processed"
+    job.state, job.last_error, job.locked_until, job.worker_id, job.completed_at = (
+        "done", None, None, None, now
+    )
     db.commit()
     images.staging_path(photo.wedding_id, photo.id).unlink(missing_ok=True)  # staging is temporary
 
@@ -231,7 +330,7 @@ def cleanup_expired(db: Session) -> int:
 
 def reset_stale(db: Session):
     for model in (UploadJob, ProcessingJob):
-        db.query(model).filter_by(state="running").update({"state": "queued"})
+        db.query(model).filter_by(state="running").update({"state": "queued", "locked_until": None, "worker_id": None})
     db.commit()
 
 
@@ -255,6 +354,8 @@ def worker_loop(stop=lambda: False):
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     with SessionLocal() as db:
         reset_stale(db)
+    n_up = max(1, settings.upload_workers)
+    n_face = max(1, settings.face_workers)
     threads = [
         threading.Thread(
             target=_stage_loop,
@@ -262,10 +363,8 @@ def worker_loop(stop=lambda: False):
             daemon=True,
             name=f"wedsnap-upload-{i + 1}",
         )
-        for i in range(UPLOAD_WORKERS)
+        for i in range(n_up)
     ]
-    # Run face detection in dedicated threads so finished uploads become searchable immediately
-    # instead of waiting for every remaining Drive upload to complete.
     threads.extend(
         threading.Thread(
             target=_stage_loop,
@@ -273,12 +372,12 @@ def worker_loop(stop=lambda: False):
             daemon=True,
             name=f"wedsnap-faces-{i + 1}",
         )
-        for i in range(FACE_WORKERS)
+        for i in range(n_face)
     )
     for t in threads:
         t.start()
     last_hb = last_clean = 0.0
-    log.info("Worker started (%d upload threads + %d face threads)", UPLOAD_WORKERS, FACE_WORKERS)
+    log.info("Worker started (%d upload threads + %d face threads, lease=%ds)", n_up, n_face, settings.job_lease_seconds)
     while not stop():
         try:
             with SessionLocal() as db:

@@ -16,7 +16,7 @@ from app.core.permissions import require_permission
 from app.core.settings_store import delete_setting, get_setting, set_setting
 from app.core.status import disk_free_gb, drive_component, drive_info, face_status, worker_status
 from app.db.models import Photo, ProcessingJob, UploadJob, Wedding
-from app.db.session import get_db
+from app.db.session import get_db, utcnow
 from app.services import backup
 from app.services.storage.gdrive import SCOPES, GoogleDriveStorage, clear_drive_connection
 
@@ -37,11 +37,31 @@ def overview(user=Depends(require_permission("system.monitor")), db: Session = D
              {"name": "Storage mode", "status": "ok" if mode == "drive" else "warn",
               "detail": "Google Drive" if mode == "drive" else "TEST MODE: photos stay on this computer"}]
     n = lambda m, s: db.query(func.count(m.id)).filter(m.state == s).scalar()
+    now = utcnow()
+
+    def _oldest_age(model):
+        ts = db.query(func.min(model.created_at)).filter(model.state.in_(("queued", "running"))).scalar()
+        return max(0, int((now - ts).total_seconds())) if ts else 0
+
+    mem_mb = None
+    try:
+        import resource
+        rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        # Linux reports KB, macOS reports bytes.
+        mem_mb = round(rss / 1024, 1) if os.name == "posix" else None
+    except Exception:
+        pass
+
     return {"components": comps, "drive": drive_info(db, with_quota=True),
             "counts": {"upload_failures": n(UploadJob, "failed"), "processing_failures": n(ProcessingJob, "failed"),
                        "weddings": db.query(func.count(Wedding.id)).scalar()},
             "queue": {"uploads_waiting": n(UploadJob, "queued") + n(UploadJob, "running"),
-                      "face_jobs_waiting": n(ProcessingJob, "queued") + n(ProcessingJob, "running")},
+                      "face_jobs_waiting": n(ProcessingJob, "queued") + n(ProcessingJob, "running"),
+                      "oldest_upload_age_s": _oldest_age(UploadJob),
+                      "oldest_face_age_s": _oldest_age(ProcessingJob),
+                      "upload_workers": settings.upload_workers,
+                      "face_workers": settings.face_workers},
+            "memory_mb": mem_mb,
             "disk_free_gb": disk_free_gb()}
 
 

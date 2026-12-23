@@ -66,7 +66,8 @@ def _ingest(db: Session, wedding, user: User, f: UploadFile, max_bytes: int) -> 
             return _reject(name, "File is empty.")
 
         try:
-            w, hgt = images.inspect_image(tmp)
+            # Header-only validation inside the HTTP request to keep memory low on 512 MB instances.
+            w, hgt = images.inspect_image(tmp, decode_pixels=False)
         except ValueError as e:
             return _reject(name, str(e))
 
@@ -95,6 +96,9 @@ def _ingest(db: Session, wedding, user: User, f: UploadFile, max_bytes: int) -> 
             height=hgt,
             taken_at=taken_at,
             status="pending",
+            upload_status="pending",
+            processing_status="pending",
+            guest_status="waiting",
             uploaded_by=user.id
         )
 
@@ -161,7 +165,9 @@ def list_photos(wedding_id: str, status: str | None = None, limit: int = 60, off
             if j.state != "done":
                 errs[j.photo_id] = j.last_error
     return {"counts": counts, "total": q.count(),
-            "items": [{"id": p.id, "filename": p.filename, "status": p.status, "size_bytes": p.size_bytes,
+            "items": [{"id": p.id, "filename": p.filename, "status": p.status,
+                       "upload_status": p.upload_status, "processing_status": p.processing_status,
+                       "guest_status": p.guest_status, "size_bytes": p.size_bytes,
                        "faces_count": p.faces_count, "created_at": p.created_at, "note": errs.get(p.id)} for p in rows]}
 
 
@@ -176,8 +182,17 @@ def ensure_derivative(db: Session, photo: Photo, kind: str) -> Path:
     path = images.derivative_path(photo.wedding_id, photo.id, kind)
     if path.exists():
         return path
-    staged = images.staging_path(photo.wedding_id, photo.id)
     path.parent.mkdir(parents=True, exist_ok=True)
+    # L2: fetch pre-generated small JPEG directly from storage so the Guest server never resizes originals!
+    deriv_ref = photo.thumbnail_file_id if kind == "thumb" else photo.preview_file_id
+    if deriv_ref:
+        try:
+            data = get_storage(db, photo.storage_backend).read_original(deriv_ref)
+            path.write_bytes(data)
+            return path
+        except (StorageUnavailable, StorageError):
+            pass  # fall through to staging/original fallback if derivative ref was removed
+    staged = images.staging_path(photo.wedding_id, photo.id)
     if staged.exists():
         data = images.render_jpeg(staged, images.EDGES[kind])
     else:
@@ -246,7 +261,14 @@ def delete(wedding_id: str, photo_id: str, request: Request, user: User = Depend
     ref = photo.drive_file_id or photo.local_path
     if ref:
         try:
-            get_storage(db, photo.storage_backend).delete(ref)
+            st = get_storage(db, photo.storage_backend)
+            st.delete(ref)
+            for dref in (photo.thumbnail_file_id, photo.preview_file_id):
+                if dref:
+                    try:
+                        st.delete(dref)
+                    except (StorageUnavailable, StorageError):
+                        pass
         except StorageUnavailable as e:
             raise HTTPException(503, f"Storage is unreachable, so nothing was deleted: {e}")
     db.query(FaceEmbedding).filter_by(photo_id=photo.id).delete()
@@ -273,7 +295,16 @@ def retry(wedding_id: str, photo_id: str, user: User = Depends(current_user), db
     if not job:
         job = model(photo_id=photo.id, **({"type": "faces"} if stored else {}))
         db.add(job)
-    job.state, job.attempts, job.next_retry_at, job.last_error = "queued", 0, None, None
-    photo.status = "uploaded" if stored else "pending"
+    job.state, job.attempts, job.next_retry_at, job.locked_until, job.worker_id, job.last_error = (
+        "queued", 0, None, None, None, None
+    )
+    if stored:
+        photo.status = "uploaded"
+        photo.upload_status = "uploaded"
+        photo.processing_status = "pending"
+    else:
+        photo.status = "pending"
+        photo.upload_status = "pending"
+    photo.guest_status = "waiting"
     db.commit()
     return {"ok": True}
