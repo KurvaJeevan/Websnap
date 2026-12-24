@@ -29,6 +29,8 @@ connect_args = (
 engine_kwargs = {"connect_args": connect_args, "pool_pre_ping": not is_sqlite}
 if not is_sqlite:
     engine_kwargs["pool_recycle"] = 180
+    engine_kwargs["pool_size"] = 10
+    engine_kwargs["max_overflow"] = 20
 engine = create_engine(db_url, **engine_kwargs)
 
 if is_sqlite:

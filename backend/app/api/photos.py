@@ -3,6 +3,7 @@ import io
 import logging
 import os
 import re
+import threading
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile
@@ -26,6 +27,8 @@ log = logging.getLogger("wedsnap.photos")
 router = APIRouter(prefix="/weddings/{wedding_id}/photos", tags=["photos"])
 upload_limiter = RateLimiter(limit=120, window_s=60)
 MAX_FILES_PER_REQUEST = 100
+# Cap concurrent storage downloads so bursts of 60+ thumbnails queue smoothly instead of spiking RAM/Drive.
+_STORAGE_READ_SEM = threading.BoundedSemaphore(6)
 
 
 def _safe_name(name: str | None) -> str:
@@ -183,24 +186,36 @@ def ensure_derivative(db: Session, photo: Photo, kind: str) -> Path:
     if path.exists():
         return path
     path.parent.mkdir(parents=True, exist_ok=True)
-    # L2: fetch pre-generated small JPEG directly from storage so the Guest server never resizes originals!
     deriv_ref = photo.thumbnail_file_id if kind == "thumb" else photo.preview_file_id
-    if deriv_ref:
+    staged = images.staging_path(photo.wedding_id, photo.id)
+    ref = photo.drive_file_id or photo.local_path
+    storage_backend = photo.storage_backend
+    storage = None
+    if deriv_ref or (not staged.exists() and ref):
+        # Resolve storage client while DB is open, then release the pooled connection
+        # before slow Google Drive I/O or image decoding so parallel thumbnails never exhaust QueuePool.
+        storage = get_storage(db, storage_backend)
+    try:
+        db.close()
+    except Exception:
+        pass
+    # L2: fetch pre-generated small JPEG directly from storage so the Guest server never resizes originals!
+    if deriv_ref and storage is not None:
         try:
-            data = get_storage(db, photo.storage_backend).read_original(deriv_ref)
+            with _STORAGE_READ_SEM:
+                data = storage.read_original(deriv_ref)
             path.write_bytes(data)
             return path
         except (StorageUnavailable, StorageError):
             pass  # fall through to staging/original fallback if derivative ref was removed
-    staged = images.staging_path(photo.wedding_id, photo.id)
     if staged.exists():
         data = images.render_jpeg(staged, images.EDGES[kind])
     else:
-        ref = photo.drive_file_id or photo.local_path
-        if not ref:
+        if not ref or storage is None:
             raise HTTPException(404, "Photo file is not available.")
         try:
-            raw = get_storage(db, photo.storage_backend).read_original(ref)
+            with _STORAGE_READ_SEM:
+                raw = storage.read_original(ref)
         except StorageUnavailable as e:
             raise HTTPException(503, str(e))
         except StorageError as e:
@@ -217,8 +232,14 @@ def read_original_bytes(db: Session, photo: Photo) -> bytes:
         return staged.read_bytes()
     if not ref:
         raise HTTPException(404, "Photo file is not available.")
+    storage = get_storage(db, photo.storage_backend)
     try:
-        return get_storage(db, photo.storage_backend).read_original(ref)
+        db.close()
+    except Exception:
+        pass
+    try:
+        with _STORAGE_READ_SEM:
+            return storage.read_original(ref)
     except StorageUnavailable as e:
         raise HTTPException(503, str(e))
     except StorageError as e:
@@ -229,6 +250,7 @@ def read_original_bytes(db: Session, photo: Photo) -> bytes:
 def serve(wedding_id: str, photo_id: str, kind: str, user: User = Depends(current_user), db: Session = Depends(get_db)):
     require_photo_access(db, user, wedding_id, "view")
     photo = _photo(db, wedding_id, photo_id)
+    safe_filename = photo.filename.replace('"', "")
     headers = {"Cache-Control": "private, max-age=3600"}
     if kind in images.EDGES:
         return FileResponse(ensure_derivative(db, photo, kind), media_type="image/jpeg", headers=headers)
@@ -239,8 +261,6 @@ def serve(wedding_id: str, photo_id: str, kind: str, user: User = Depends(curren
             mime_type = images.get_mime_type(io.BytesIO(raw))
         except ValueError:
             raise HTTPException(415, "Unsupported original image format.")
-
-        safe_filename = photo.filename.replace('"', "")
 
         return Response(
             raw,
