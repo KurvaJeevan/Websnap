@@ -27,8 +27,10 @@ log = logging.getLogger("wedsnap.photos")
 router = APIRouter(prefix="/weddings/{wedding_id}/photos", tags=["photos"])
 upload_limiter = RateLimiter(limit=120, window_s=60)
 MAX_FILES_PER_REQUEST = 100
-# Cap concurrent storage downloads so bursts of 60+ thumbnails queue smoothly instead of spiking RAM/Drive.
-_STORAGE_READ_SEM = threading.BoundedSemaphore(6)
+# Cap concurrent storage downloads and image resizes so bursts of 60+ uncached thumbnails
+# never blow up API memory (decoding 6+ full-res originals at once causes 2+ GB swap thrashing).
+_STORAGE_READ_SEM = threading.BoundedSemaphore(4)
+_RESIZE_SEM = threading.BoundedSemaphore(1)
 
 
 def _safe_name(name: str | None) -> str:
@@ -209,7 +211,8 @@ def ensure_derivative(db: Session, photo: Photo, kind: str) -> Path:
         except (StorageUnavailable, StorageError):
             pass  # fall through to staging/original fallback if derivative ref was removed
     if staged.exists():
-        data = images.render_jpeg(staged, images.EDGES[kind])
+        with _RESIZE_SEM:
+            data = images.render_jpeg(staged, images.EDGES[kind])
     else:
         if not ref or storage is None:
             raise HTTPException(404, "Photo file is not available.")
@@ -220,7 +223,8 @@ def ensure_derivative(db: Session, photo: Photo, kind: str) -> Path:
             raise HTTPException(503, str(e))
         except StorageError as e:
             raise HTTPException(404, str(e))
-        data = images.render_jpeg(io.BytesIO(raw), images.EDGES[kind])
+        with _RESIZE_SEM:
+            data = images.render_jpeg(io.BytesIO(raw), images.EDGES[kind])
     path.write_bytes(data)
     return path
 
