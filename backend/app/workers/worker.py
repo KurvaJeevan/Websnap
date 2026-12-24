@@ -338,7 +338,7 @@ def reset_stale(db: Session):
     db.commit()
 
 
-def _stage_loop(name: str, model, runner, stop):
+def _stage_loop(name: str, model, runner, stop, fallback_model=None, fallback_runner=None):
     while not stop():
         busy = False
         try:
@@ -347,6 +347,13 @@ def _stage_loop(name: str, model, runner, stop):
                 if job:
                     busy = True
                     runner(db, job)
+                elif fallback_model is not None and fallback_runner is not None:
+                    # Work-stealing: when this thread's primary queue is empty, help clear the other queue.
+                    # On the next iteration, primary queue is checked first again.
+                    job = _claim(db, fallback_model)
+                    if job:
+                        busy = True
+                        fallback_runner(db, job)
         except Exception:  # noqa: BLE001
             log.exception("Worker %s loop error", name)
             busy = False
@@ -363,7 +370,7 @@ def worker_loop(stop=lambda: False):
     threads = [
         threading.Thread(
             target=_stage_loop,
-            args=(f"upload-{i + 1}", UploadJob, _run_upload_job, stop),
+            args=(f"upload-{i + 1}", UploadJob, _run_upload_job, stop, ProcessingJob, _run_face_job),
             daemon=True,
             name=f"wedsnap-upload-{i + 1}",
         )
@@ -372,7 +379,7 @@ def worker_loop(stop=lambda: False):
     threads.extend(
         threading.Thread(
             target=_stage_loop,
-            args=(f"faces-{i + 1}", ProcessingJob, _run_face_job, stop),
+            args=(f"faces-{i + 1}", ProcessingJob, _run_face_job, stop, UploadJob, _run_upload_job),
             daemon=True,
             name=f"wedsnap-faces-{i + 1}",
         )
@@ -381,7 +388,10 @@ def worker_loop(stop=lambda: False):
     for t in threads:
         t.start()
     last_hb = last_clean = 0.0
-    log.info("Worker started (%d upload threads + %d face threads, lease=%ds)", n_up, n_face, settings.job_lease_seconds)
+    log.info(
+        "Worker started (%d upload threads + %d face threads, work-stealing=on, lease=%ds)",
+        n_up, n_face, settings.job_lease_seconds,
+    )
     while not stop():
         try:
             with SessionLocal() as db:
