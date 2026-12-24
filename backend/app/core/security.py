@@ -70,8 +70,11 @@ def current_session(request: Request, db: Session = Depends(get_db)) -> AuthSess
         sent = request.headers.get("x-csrf-token", "")
         if not hmac.compare_digest(sent, s.csrf_token):
             raise HTTPException(403, "Invalid CSRF token.")
-    s.last_seen = now
-    db.commit()
+    # Throttle last_seen writes to once per minute so parallel thumbnail GETs don't
+    # contend on the same auth_sessions row lock in PostgreSQL (Neon).
+    if now - s.last_seen >= timedelta(seconds=60):
+        s.last_seen = now
+        db.commit()
     return s
 
 
