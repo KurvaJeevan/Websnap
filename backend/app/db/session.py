@@ -2,6 +2,7 @@ import uuid
 from datetime import datetime, timezone
 
 from sqlalchemy import create_engine, event
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
 from app.core.config import settings
@@ -15,8 +16,20 @@ elif db_url.startswith("postgresql://"):
     db_url = "postgresql+psycopg2://" + db_url[len("postgresql://"):]
 
 is_sqlite = db_url.startswith("sqlite")
-connect_args = {"check_same_thread": False} if is_sqlite else {}
-engine = create_engine(db_url, connect_args=connect_args, pool_pre_ping=not is_sqlite)
+connect_args = (
+    {"check_same_thread": False}
+    if is_sqlite
+    else {
+        "keepalives": 1,
+        "keepalives_idle": 30,
+        "keepalives_interval": 10,
+        "keepalives_count": 5,
+    }
+)
+engine_kwargs = {"connect_args": connect_args, "pool_pre_ping": not is_sqlite}
+if not is_sqlite:
+    engine_kwargs["pool_recycle"] = 180
+engine = create_engine(db_url, **engine_kwargs)
 
 if is_sqlite:
     @event.listens_for(engine, "connect")
@@ -45,4 +58,12 @@ def get_db():
     try:
         yield db
     finally:
-        db.close()
+        try:
+            db.close()
+        except OperationalError:
+            # Neon/NAT can drop an idle SSL socket during slow Drive/face work;
+            # discard the dead connection cleanly instead of turning a finished request into 500.
+            try:
+                db.invalidate()
+            except Exception:
+                pass
