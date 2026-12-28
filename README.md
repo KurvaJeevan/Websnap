@@ -42,7 +42,7 @@ so the manual steps are the reference).
    Use different emails. The Admin creates photographers from the Admin dashboard and shares one-time invite links.
 4. **Run** (three windows): 
 `.\.venv\Scripts\Activate.ps1
-uvicorn app.main:app --port 8000 --reload` and `uvicorn app.main:app --port 8000` and `python -m app.workers.worker` in `backend`, then `npm run dev` in `frontend`. Open http://localhost:3000.
+uvicorn app.main:app --port 8000 --reload` and `uvicorn app.main:app --port 8000` and `.\.venv\Scripts\Activate.ps1; python -m app.workers.worker` in `backend`, then `npm run dev` in `frontend`. Open http://localhost:3000.
 5. **Google Drive:** follow `docs/GOOGLE_SETUP.md`. Until then storage runs in clearly labelled **test mode** (local folder).
 6. **Test on a phone:** guests' phones cannot reach `localhost`. For a quick test put the phone on the same Wi-Fi, run
    `npm run dev -- -H 0.0.0.0`, and set `GUEST_BASE_URL=http://<your-PC-IP>:3000` before creating the QR code. For real use, deploy (see `docs/DEPLOYMENT.md`).
