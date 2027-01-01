@@ -86,8 +86,7 @@ def create_processor_token(
         expires_at=utcnow() + timedelta(hours=body.expires_hours),
     )
     db.add(tok)
-    audit(db, "processor_token.created", user.id, "wedding", w.id, reason=tok.label, ip=client_key(request))
-    db.commit()
+    audit(db, "processor_token.created", user.id, "wedding", w.id, reason=tok.label, request=request)
     return {
         "id": tok.id,
         "wedding_id": tok.wedding_id,
@@ -140,8 +139,7 @@ def revoke_processor_token(
         raise HTTPException(404, "Processor token not found.")
     if not tok.revoked_at:
         tok.revoked_at = utcnow()
-        audit(db, "processor_token.revoked", user.id, "wedding", wedding_id, reason=tok.label, ip=client_key(request))
-        db.commit()
+        audit(db, "processor_token.revoked", user.id, "wedding", wedding_id, reason=tok.label, request=request)
     return {"ok": True}
 
 
