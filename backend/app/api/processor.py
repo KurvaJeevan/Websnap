@@ -76,7 +76,7 @@ def create_processor_token(
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ):
-    w = require_photo_access(db, user, wedding_id, "upload")
+    w, _ = require_photo_access(db, user, wedding_id, "upload")
     raw = f"wsp_{secrets.token_urlsafe(32)}"
     tok = ProcessorToken(
         wedding_id=w.id,
