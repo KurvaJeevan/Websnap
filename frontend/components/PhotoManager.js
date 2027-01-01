@@ -363,6 +363,13 @@ export default function PhotoManager({ wedding, me }) {
         {pending > 0 && (
           <span className="text-mute">· {pending} still being processed</span>
         )}
+        <button
+          type="button"
+          className="btn-ghost ml-auto !px-3 !py-1.5 text-xs"
+          onClick={() => loadPhotos()}
+        >
+          ↻ Refresh
+        </button>
       </div>
 
       {filter === FAILED_TAB ? (
