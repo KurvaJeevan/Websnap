@@ -177,7 +177,7 @@ def init_upload(
     db: Session = Depends(get_db),
 ):
     tok, w = auth
-    max_mb = get_int(db, "max_upload_mb", 100)
+    max_mb = get_int(db, "max_upload_mb")
     if body.size_bytes > max_mb * 1024 * 1024:
         raise HTTPException(413, f"File exceeds the {max_mb} MB limit.")
 
