@@ -326,6 +326,7 @@ def complete_upload(
     photo.drive_file_id = body.drive_file_id
     photo.thumbnail_file_id = body.thumbnail_file_id
     photo.preview_file_id = body.preview_file_id
+    photo.faces_count = saved_faces
     photo.upload_status = "uploaded"
     photo.processing_status = "completed"
     photo.guest_status = "ready"

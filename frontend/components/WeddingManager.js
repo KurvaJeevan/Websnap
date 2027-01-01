@@ -17,6 +17,7 @@ export default function WeddingManager({ id, me, backHref }) {
   const [form, setForm] = useState({});
   const [qrKey, setQrKey] = useState(0);
   const [fullKind, setFullKind] = useState(null); // "selfie" | "gallery" | null
+  const [editOpen, setEditOpen] = useState(false);
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
   const [coverBusy, setCoverBusy] = useState(false);
@@ -74,69 +75,29 @@ export default function WeddingManager({ id, me, backHref }) {
   return (
     <main className="mx-auto max-w-5xl px-6 py-8 space-y-6">
       <Link href={backHref} className="text-sm text-mute hover:text-ink">Back to weddings</Link>
-      <div className="flex flex-wrap items-center gap-3">
-        <h1 className="text-4xl">{w.name}</h1><Badge status={w.status} />
-        <span className="text-sm text-mute">Drive folder {w.folder_name}</span>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="text-4xl">{w.name}</h1><Badge status={w.status} />
+          <span className="text-sm text-mute">Drive folder {w.folder_name}</span>
+        </div>
+        <button
+          type="button"
+          className={editOpen ? "btn" : "btn-ghost"}
+          onClick={() => setEditOpen((o) => !o)}
+          aria-expanded={editOpen}
+        >
+          {editOpen ? "Done editing" : "Edit wedding"}
+        </button>
       </div>
       {w.status === "suspended" && <p className="rounded-xl bg-bad/10 p-3 text-sm text-bad">This wedding is suspended. Guests cannot open the gallery{locked ? " and you cannot change it until an administrator lifts this" : ""}.</p>}
       {err && <p role="alert" className="text-sm text-bad">{err}</p>}
       {msg && <p role="status" className="text-sm text-ok">{msg}</p>}
 
       <div className="grid gap-6 lg:grid-cols-2">
-        <section className="card space-y-3">
-          <h2 className="text-xl">Details</h2>
-          {[["name", "Wedding name"], ["bride", "Bride"], ["groom", "Groom"], ["venue", "Venue"]].map(([k, l]) => (
-            <label key={k} className="block text-sm">{l}<input className="input mt-1" disabled={locked} value={form[k] ?? ""} onChange={set(k)} /></label>
-          ))}
-          <label className="block text-sm">Wedding date<input className="input mt-1" type="date" disabled={locked} value={form.wedding_date ?? ""} onChange={set("wedding_date")} /></label>
-          <label className="block text-sm">Welcome message<textarea className="input mt-1" rows={3} maxLength={500} disabled={locked} value={form.welcome_message ?? ""} onChange={set("welcome_message")} /></label>
-          <button className="btn" disabled={locked} onClick={() => patch(Object.fromEntries(Object.entries(form).map(([k, v]) => [k, v === "" && k !== "name" ? null : v])))}>Save details</button>
-          <div className="border-t border-stone pt-3 space-y-2">
-            <div className="text-sm font-medium">Cover image</div>
-            {w.cover_url ? (
-              <img src={w.cover_url} alt="Wedding cover" className="h-44 w-full rounded-xl border border-stone object-cover" />
-            ) : (
-              <div className="grid h-28 place-items-center rounded-xl border border-dashed border-stone text-xs text-mute">
-                No cover image set
-              </div>
-            )}
-            <div className="flex flex-wrap gap-2">
-              <button type="button" className="btn-ghost" disabled={locked || coverBusy} onClick={() => coverInput.current.click()}>
-                {coverBusy ? "Uploading…" : w.cover_url ? "Change cover" : "Upload cover"}
-              </button>
-              {w.cover_url && (
-                <button type="button" className="btn-ghost text-bad" disabled={locked || coverBusy} onClick={removeCover}>
-                  Remove
-                </button>
-              )}
-              <input
-                ref={coverInput}
-                type="file"
-                accept="image/*,.heic,.heif,.avif"
-                className="hidden"
-                onChange={(e) => { onCoverChange(e.target.files[0]); e.target.value = ""; }}
-              />
-            </div>
-            <label className="flex items-center gap-2 pt-1 text-sm">
-              <input
-                type="checkbox"
-                disabled={locked}
-                checked={w.show_studio_logo !== false}
-                onChange={(e) => patch({ show_studio_logo: e.target.checked })}
-              />
-              Show studio logo on cover page
-            </label>
-            {me.role === "photographer" && (
-              <p className="text-xs text-mute">
-                Manage your studio logo and name in <Link href="/settings" className="underline text-gold">Settings</Link>.
-              </p>
-            )}
-          </div>
-        </section>
-
-        <section className="card space-y-4">
+        {/* Primary workflow first: QR codes, Laptop processor tokens, Photos & status */}
+        <section className="card space-y-4 lg:col-span-2">
           <h2 className="text-xl">QR codes for sharing</h2>
-          <div className="space-y-4">
+          <div className="grid gap-4 md:grid-cols-2">
             {[
               {
                 kind: "selfie",
@@ -147,7 +108,7 @@ export default function WeddingManager({ id, me, backHref }) {
               {
                 kind: "gallery",
                 title: "Full gallery QR",
-                desc: "Opens the whole gallery with face search, time filters, sorting, and downloads.",
+                desc: "Opens the whole gallery with face search, sorting, and downloads.",
                 info: galleryQr,
               },
             ].map(({ kind, title, desc, info }) => (
@@ -191,35 +152,92 @@ export default function WeddingManager({ id, me, backHref }) {
           </div>
         </section>
 
-        <section className="card space-y-3 lg:col-span-2">
-          <h2 className="text-xl">Event settings</h2>
-          <div className="grid gap-4 md:grid-cols-2">
-            <label className="flex items-center gap-2 text-sm"><input type="checkbox" disabled={locked} checked={w.guest_access_enabled} onChange={(e) => patch({ guest_access_enabled: e.target.checked })} />Guests can open the gallery</label>
-            <label className="flex items-center gap-2 text-sm"><input type="checkbox" disabled={locked} checked={w.allow_original_download} onChange={(e) => patch({ allow_original_download: e.target.checked })} />Guests can download original-resolution photos</label>
-            <label className="flex items-center gap-2 text-sm md:col-span-2"><input type="checkbox" disabled={locked} checked={Boolean(w.allow_guest_browse_all)} onChange={(e) => patch({ allow_guest_browse_all: e.target.checked })} />Also show &ldquo;All photos&rdquo; tab on the Selfie finder QR (Full gallery QR always shows all photos)</label>
-            <label className="text-sm">Gallery closes on<input className="input mt-1" type="date" disabled={locked} value={day(w.expires_at)} onChange={(e) => e.target.value && patch({ expires_on: e.target.value })} /></label>
-            <label className="text-sm">Keep photos for (days)<input className="input mt-1" type="number" min={1} max={3650} disabled={locked} defaultValue={w.retention_days} onBlur={(e) => Number(e.target.value) !== w.retention_days && patch({ retention_days: Number(e.target.value) })} /></label>
-          </div>
-          <label className="block text-sm">Matching strictness (higher gives fewer, surer matches; default 0.363)
-            <input className="input mt-1 !w-32" type="number" step="0.01" min="0.2" max="0.8" disabled={locked} defaultValue={w.match_threshold ?? ""} placeholder="0.363"
-              onBlur={(e) => patch({ match_threshold: e.target.value === "" ? null : Number(e.target.value) })} /></label>
-          <div className="flex flex-wrap gap-2 pt-2">
-            {w.status !== "suspended" && (w.status === "active"
-              ? <><button className="btn-ghost" onClick={() => patch({ status: "inactive" }, "Event paused.")}>Pause event</button>
-                  <button className="btn-ghost" onClick={() => confirm("Close this event? Guests will no longer see the gallery.") && patch({ status: "closed" }, "Event closed.")}>Close event</button></>
-              : <button className="btn-ghost" onClick={() => patch({ status: "active" }, "Event is active.")}>Make active</button>)}
-            {isAdmin && (w.status === "suspended"
-              ? <button className="btn-ghost" onClick={() => suspend(false)}>Lift suspension</button>
-              : <button className="btn-ghost" onClick={() => confirm("Suspend this wedding? Guests and the photographer lose access until you lift it.") && suspend(true)}>Suspend</button>)}
-          </div>
-          <div className="border-t border-stone pt-3 text-sm">
-            <p className="text-mute">Face data: {w.biometrics_purged_at ? "deleted. Guest photo search is off for this wedding." : "stored securely until the gallery closes, then deleted automatically."}</p>
-            {!w.biometrics_purged_at && <button className="btn-ghost mt-2" disabled={locked} onClick={async () => { if (confirm("Delete all face data for this wedding now? Guests will no longer be able to search. This cannot be undone.")) { try { await api(`/weddings/${id}/biometrics/purge`, { method: "POST" }); load(); } catch (e) { setErr(e.message); } } }}>Delete face data now</button>}
-          </div>
-        </section>
-
-        <PhotoManager wedding={w} me={me} />
         <ProcessorTokensPanel id={id} />
+        <PhotoManager wedding={w} me={me} />
+
+        {/* Secondary settings tucked behind "Edit wedding" */}
+        {editOpen && (
+          <>
+            <section className="card space-y-3">
+              <h2 className="text-xl">Details</h2>
+              {[["name", "Wedding name"], ["bride", "Bride"], ["groom", "Groom"], ["venue", "Venue"]].map(([k, l]) => (
+                <label key={k} className="block text-sm">{l}<input className="input mt-1" disabled={locked} value={form[k] ?? ""} onChange={set(k)} /></label>
+              ))}
+              <label className="block text-sm">Wedding date<input className="input mt-1" type="date" disabled={locked} value={form.wedding_date ?? ""} onChange={set("wedding_date")} /></label>
+              <label className="block text-sm">Welcome message<textarea className="input mt-1" rows={3} maxLength={500} disabled={locked} value={form.welcome_message ?? ""} onChange={set("welcome_message")} /></label>
+              <button className="btn" disabled={locked} onClick={() => patch(Object.fromEntries(Object.entries(form).map(([k, v]) => [k, v === "" && k !== "name" ? null : v])))}>Save details</button>
+              <div className="border-t border-stone pt-3 space-y-2">
+                <div className="text-sm font-medium">Cover image</div>
+                {w.cover_url ? (
+                  <img src={w.cover_url} alt="Wedding cover" className="h-44 w-full rounded-xl border border-stone object-cover" />
+                ) : (
+                  <div className="grid h-28 place-items-center rounded-xl border border-dashed border-stone text-xs text-mute">
+                    No cover image set
+                  </div>
+                )}
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" className="btn-ghost" disabled={locked || coverBusy} onClick={() => coverInput.current.click()}>
+                    {coverBusy ? "Uploading…" : w.cover_url ? "Change cover" : "Upload cover"}
+                  </button>
+                  {w.cover_url && (
+                    <button type="button" className="btn-ghost text-bad" disabled={locked || coverBusy} onClick={removeCover}>
+                      Remove
+                    </button>
+                  )}
+                  <input
+                    ref={coverInput}
+                    type="file"
+                    accept="image/*,.heic,.heif,.avif"
+                    className="hidden"
+                    onChange={(e) => { onCoverChange(e.target.files[0]); e.target.value = ""; }}
+                  />
+                </div>
+                <label className="flex items-center gap-2 pt-1 text-sm">
+                  <input
+                    type="checkbox"
+                    disabled={locked}
+                    checked={w.show_studio_logo !== false}
+                    onChange={(e) => patch({ show_studio_logo: e.target.checked })}
+                  />
+                  Show studio logo on cover page
+                </label>
+                {me.role === "photographer" && (
+                  <p className="text-xs text-mute">
+                    Manage your studio logo and name in <Link href="/settings" className="underline text-gold">Settings</Link>.
+                  </p>
+                )}
+              </div>
+            </section>
+
+            <section className="card space-y-3">
+              <h2 className="text-xl">Event settings</h2>
+              <div className="grid gap-4">
+                <label className="flex items-center gap-2 text-sm"><input type="checkbox" disabled={locked} checked={w.guest_access_enabled} onChange={(e) => patch({ guest_access_enabled: e.target.checked })} />Guests can open the gallery</label>
+                <label className="flex items-center gap-2 text-sm"><input type="checkbox" disabled={locked} checked={w.allow_original_download} onChange={(e) => patch({ allow_original_download: e.target.checked })} />Guests can download original-resolution photos</label>
+                <label className="flex items-center gap-2 text-sm"><input type="checkbox" disabled={locked} checked={Boolean(w.allow_guest_browse_all)} onChange={(e) => patch({ allow_guest_browse_all: e.target.checked })} />Also show &ldquo;All photos&rdquo; tab on the Selfie finder QR (Full gallery QR always shows all photos)</label>
+                <label className="text-sm">Gallery closes on<input className="input mt-1" type="date" disabled={locked} value={day(w.expires_at)} onChange={(e) => e.target.value && patch({ expires_on: e.target.value })} /></label>
+                <label className="text-sm">Keep photos for (days)<input className="input mt-1" type="number" min={1} max={3650} disabled={locked} defaultValue={w.retention_days} onBlur={(e) => Number(e.target.value) !== w.retention_days && patch({ retention_days: Number(e.target.value) })} /></label>
+              </div>
+              <label className="block text-sm">Matching strictness (higher gives fewer, surer matches; default 0.363)
+                <input className="input mt-1 !w-32" type="number" step="0.01" min="0.2" max="0.8" disabled={locked} defaultValue={w.match_threshold ?? ""} placeholder="0.363"
+                  onBlur={(e) => patch({ match_threshold: e.target.value === "" ? null : Number(e.target.value) })} /></label>
+              <div className="flex flex-wrap gap-2 pt-2">
+                {w.status !== "suspended" && (w.status === "active"
+                  ? <><button className="btn-ghost" onClick={() => patch({ status: "inactive" }, "Event paused.")}>Pause event</button>
+                      <button className="btn-ghost" onClick={() => confirm("Close this event? Guests will no longer see the gallery.") && patch({ status: "closed" }, "Event closed.")}>Close event</button></>
+                  : <button className="btn-ghost" onClick={() => patch({ status: "active" }, "Event is active.")}>Make active</button>)}
+                {isAdmin && (w.status === "suspended"
+                  ? <button className="btn-ghost" onClick={() => suspend(false)}>Lift suspension</button>
+                  : <button className="btn-ghost" onClick={() => confirm("Suspend this wedding? Guests and the photographer lose access until you lift it.") && suspend(true)}>Suspend</button>)}
+              </div>
+              <div className="border-t border-stone pt-3 text-sm">
+                <p className="text-mute">Face data: {w.biometrics_purged_at ? "deleted. Guest photo search is off for this wedding." : "stored securely until the gallery closes, then deleted automatically."}</p>
+                {!w.biometrics_purged_at && <button className="btn-ghost mt-2" disabled={locked} onClick={async () => { if (confirm("Delete all face data for this wedding now? Guests will no longer be able to search. This cannot be undone.")) { try { await api(`/weddings/${id}/biometrics/purge`, { method: "POST" }); load(); } catch (e) { setErr(e.message); } } }}>Delete face data now</button>}
+              </div>
+            </section>
+          </>
+        )}
+
         <StatsPanel id={id} />
         <GuestRequests id={id} />
         {me.role === "photographer" && <SupportPanel id={id} />}

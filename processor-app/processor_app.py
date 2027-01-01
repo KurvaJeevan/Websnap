@@ -40,6 +40,8 @@ FACE_MAX_EDGE = 1600
 FACE_MIN_SCORE = 0.7
 FACE_MIN_SIZE_PX = 16
 MAX_FACES = 100
+FACE_WORKERS = 3
+UPLOAD_WORKERS = 6
 DEFAULT_SERVER = "https://129.203.119.174.nip.io"
 STATE_FILE = Path.home() / ".wedsnap" / "processor_state.json"
 
@@ -217,6 +219,11 @@ class WedSnapProcessorApp:
         self.running = False
         self.stop_event = threading.Event()
         self.log_q: queue.Queue[str] = queue.Queue()
+        self.upload_q: queue.Queue[dict] = queue.Queue()
+        self.face_q: queue.Queue[Path] = queue.Queue()
+        self._state_lock = threading.Lock()
+        self._queued_paths: set[Path] = set()
+        self._pipeline_started = False
         self.faces = LocalFaceEngine()
         self.seen_hashes = load_state()
         self.counts = {"ready": 0, "dup": 0, "failed": 0}
@@ -311,7 +318,7 @@ class WedSnapProcessorApp:
             filetypes=[("Photos", "*.jpg *.jpeg *.png *.webp *.heic *.heif *.avif *.mpo")],
         )
         if files:
-            threading.Thread(target=self._process_list, args=([Path(f) for f in files],), daemon=True).start()
+            self._enqueue_files([Path(f) for f in files])
 
     def toggle_watch(self):
         if self.running:
@@ -333,6 +340,25 @@ class WedSnapProcessorApp:
         self._log(f"Watching folder: {folder}")
         threading.Thread(target=self._watch_loop, args=(folder,), daemon=True).start()
 
+    def _ensure_pipeline(self):
+        if self._pipeline_started:
+            return
+        self._pipeline_started = True
+        for i in range(FACE_WORKERS):
+            threading.Thread(target=self._face_worker, name=f"face-{i+1}", daemon=True).start()
+        for i in range(UPLOAD_WORKERS):
+            threading.Thread(target=self._upload_worker, name=f"upload-{i+1}", daemon=True).start()
+        self._log(f"Pipeline started ({FACE_WORKERS} face threads + {UPLOAD_WORKERS} upload threads)")
+
+    def _enqueue_files(self, paths: list[Path]):
+        self._ensure_pipeline()
+        with self._state_lock:
+            for p in paths:
+                rp = p.resolve()
+                if rp not in self._queued_paths:
+                    self._queued_paths.add(rp)
+                    self.face_q.put(p)
+
     def _watch_loop(self, folder: Path):
         sizes: dict[Path, int] = {}
         while not self.stop_event.is_set():
@@ -347,80 +373,108 @@ class WedSnapProcessorApp:
                     else:
                         sizes[p] = sz
                 if ready_files:
-                    self._process_list(ready_files)
+                    self._enqueue_files(ready_files)
             except Exception as e:
                 self._log(f"Watch error: {e}")
-            time.sleep(2.5)
+            time.sleep(2.0)
 
-    def _process_list(self, paths: list[Path]):
-        for p in paths:
-            if self.stop_event.is_set():
-                break
-            self._process_one(p)
-
-    def _process_one(self, path: Path):
-        try:
-            digest = sha256_file(path)
-            if digest in self.seen_hashes:
-                return
-            self._log(f"Processing {path.name} …")
-            w, h, mime_type, thumb_bytes, preview_bytes = make_derivatives(path)
-            faces = self.faces.detect_from_jpeg(preview_bytes)
-            taken_at = extract_taken_at(path)
-
-            init_resp = requests.post(
-                f"{self._base()}/api/processor/init-upload",
-                headers=self._headers(),
-                json={
-                    "filename": path.name,
-                    "content_hash": digest,
+    def _face_worker(self):
+        while True:
+            path = self.face_q.get()
+            try:
+                digest = sha256_file(path)
+                with self._state_lock:
+                    if digest in self.seen_hashes:
+                        continue
+                self._log(f"Detecting faces: {path.name} …")
+                w, h, mime_type, thumb_bytes, preview_bytes = make_derivatives(path)
+                faces = self.faces.detect_from_jpeg(preview_bytes)
+                taken_at = extract_taken_at(path)
+                self.upload_q.put({
+                    "path": path,
+                    "digest": digest,
                     "size_bytes": path.stat().st_size,
-                    "mime_type": mime_type,
                     "width": w,
                     "height": h,
-                    "taken_at": taken_at,
-                    "thumb_size_bytes": len(thumb_bytes),
-                    "preview_size_bytes": len(preview_bytes),
-                },
-                timeout=30,
-            )
-            if init_resp.status_code != 200:
-                raise RuntimeError(init_resp.json().get("detail", f"init-upload HTTP {init_resp.status_code}"))
-            info = init_resp.json()
-            if info.get("status") == "duplicate":
-                self.seen_hashes.add(digest)
-                save_state(self.seen_hashes)
-                self.counts["dup"] += 1
-                self._log(f"Skipped duplicate: {path.name}")
-                return
-
-            urls = info["upload_urls"]
-            orig_id = upload_to_drive_url(urls["original"], path, mime_type)
-            thumb_id = upload_to_drive_url(urls["thumb"], thumb_bytes, "image/jpeg")
-            preview_id = upload_to_drive_url(urls["preview"], preview_bytes, "image/jpeg")
-
-            done_resp = requests.post(
-                f"{self._base()}/api/processor/complete-upload",
-                headers=self._headers(),
-                json={
-                    "photo_id": info["photo_id"],
-                    "drive_file_id": orig_id,
-                    "thumbnail_file_id": thumb_id,
-                    "preview_file_id": preview_id,
-                    "model_version": "yunet-2023mar+sface-2021dec",
+                    "mime_type": mime_type,
+                    "thumb_bytes": thumb_bytes,
+                    "preview_bytes": preview_bytes,
                     "faces": faces,
-                },
-                timeout=30,
-            )
-            if done_resp.status_code != 200:
-                raise RuntimeError(done_resp.json().get("detail", f"complete-upload HTTP {done_resp.status_code}"))
-            self.seen_hashes.add(digest)
-            save_state(self.seen_hashes)
-            self.counts["ready"] += 1
-            self._log(f"Ready for guests: {path.name} ({len(faces)} faces)")
-        except Exception as e:
-            self.counts["failed"] += 1
-            self._log(f"FAILED {path.name}: {e}")
+                    "taken_at": taken_at,
+                })
+            except Exception as e:
+                with self._state_lock:
+                    self.counts["failed"] += 1
+                    self._queued_paths.discard(path.resolve())
+                self._log(f"FAILED {path.name}: {e}")
+            finally:
+                self.face_q.task_done()
+
+    def _upload_worker(self):
+        while True:
+            item = self.upload_q.get()
+            path: Path = item["path"]
+            digest: str = item["digest"]
+            try:
+                init_resp = requests.post(
+                    f"{self._base()}/api/processor/init-upload",
+                    headers=self._headers(),
+                    json={
+                        "filename": path.name,
+                        "content_hash": digest,
+                        "size_bytes": item["size_bytes"],
+                        "mime_type": item["mime_type"],
+                        "width": item["width"],
+                        "height": item["height"],
+                        "taken_at": item["taken_at"],
+                        "thumb_size_bytes": len(item["thumb_bytes"]),
+                        "preview_size_bytes": len(item["preview_bytes"]),
+                    },
+                    timeout=30,
+                )
+                if init_resp.status_code != 200:
+                    raise RuntimeError(init_resp.json().get("detail", f"init-upload HTTP {init_resp.status_code}"))
+                info = init_resp.json()
+                if info.get("status") == "duplicate":
+                    with self._state_lock:
+                        self.seen_hashes.add(digest)
+                        save_state(self.seen_hashes)
+                        self.counts["dup"] += 1
+                    self._log(f"Skipped duplicate: {path.name}")
+                    continue
+
+                urls = info["upload_urls"]
+                orig_id = upload_to_drive_url(urls["original"], path, item["mime_type"])
+                thumb_id = upload_to_drive_url(urls["thumb"], item["thumb_bytes"], "image/jpeg")
+                preview_id = upload_to_drive_url(urls["preview"], item["preview_bytes"], "image/jpeg")
+
+                done_resp = requests.post(
+                    f"{self._base()}/api/processor/complete-upload",
+                    headers=self._headers(),
+                    json={
+                        "photo_id": info["photo_id"],
+                        "drive_file_id": orig_id,
+                        "thumbnail_file_id": thumb_id,
+                        "preview_file_id": preview_id,
+                        "model_version": "yunet-2023mar+sface-2021dec",
+                        "faces": item["faces"],
+                    },
+                    timeout=30,
+                )
+                if done_resp.status_code != 200:
+                    raise RuntimeError(done_resp.json().get("detail", f"complete-upload HTTP {done_resp.status_code}"))
+                with self._state_lock:
+                    self.seen_hashes.add(digest)
+                    save_state(self.seen_hashes)
+                    self.counts["ready"] += 1
+                self._log(f"Ready for guests: {path.name} ({len(item['faces'])} faces)")
+            except Exception as e:
+                with self._state_lock:
+                    self.counts["failed"] += 1
+                    self._queued_paths.discard(path.resolve())
+                self._log(f"FAILED {path.name}: {e}")
+            finally:
+                self.upload_q.task_done()
 
 
 def main():
