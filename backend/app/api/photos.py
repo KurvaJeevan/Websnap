@@ -196,7 +196,14 @@ def ensure_derivative(db: Session, photo: Photo, kind: str) -> Path:
     if deriv_ref or (not staged.exists() and ref):
         # Resolve storage client while DB is open, then release the pooled connection
         # before slow Google Drive I/O or image decoding so parallel thumbnails never exhaust QueuePool.
-        storage = get_storage(db, storage_backend)
+        try:
+            storage = get_storage(db, storage_backend)
+        except StorageUnavailable as e:
+            if not staged.exists():
+                raise HTTPException(503, str(e))
+        except StorageError as e:
+            if not staged.exists():
+                raise HTTPException(404, str(e))
     try:
         db.close()
     except Exception:
@@ -236,7 +243,12 @@ def read_original_bytes(db: Session, photo: Photo) -> bytes:
         return staged.read_bytes()
     if not ref:
         raise HTTPException(404, "Photo file is not available.")
-    storage = get_storage(db, photo.storage_backend)
+    try:
+        storage = get_storage(db, photo.storage_backend)
+    except StorageUnavailable as e:
+        raise HTTPException(503, str(e))
+    except StorageError as e:
+        raise HTTPException(404, str(e))
     try:
         db.close()
     except Exception:

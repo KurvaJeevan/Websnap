@@ -22,6 +22,7 @@ from app.core.security import hash_token
 from app.db.models import (GuestEvent, GuestRequest, GuestSearchSession, Photo, PhotographerProfile,
                            QRAccessToken, Wedding, WeddingPhotographer)
 from app.db.session import get_db, utcnow
+from app.services import images
 from app.services.faces import matcher
 from app.services.faces.base import FaceUnavailable, MultipleFacesError, NoFaceError
 from app.services.faces.opencv_service import get_face_service
@@ -433,8 +434,21 @@ def photo(token: str, photo_id: str, request: Request, kind: str = "preview", ex
         if not w.allow_original_download:
             raise HTTPException(403, "Original-resolution downloads are not enabled for this wedding.")
         _event(db, w.id, "download")
-        return Response(read_original_bytes(db, p), media_type="image/jpeg",
-                        headers={"Content-Disposition": f'attachment; filename="{p.filename}"'.replace("\n", "")})
+        raw = read_original_bytes(db, p)
+        try:
+            mime_type = images.get_mime_type(io.BytesIO(raw))
+        except ValueError:
+            mime_type = "application/octet-stream"
+        safe_name = (p.filename or f"{w.name[:40]}_{p.id[:6]}.jpg").replace('"', "").replace("\r", "").replace("\n", "")
+        if "." not in safe_name:
+            ext = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp",
+                   "image/heic": ".heic", "image/heif": ".heif", "image/avif": ".avif"}.get(mime_type, ".jpg")
+            safe_name = f"{safe_name}{ext}"
+        return Response(
+            raw,
+            media_type=mime_type,
+            headers={"Content-Disposition": f'attachment; filename="{safe_name}"'},
+        )
     raise HTTPException(404, "Unknown image type.")
 
 

@@ -67,8 +67,11 @@ export default function GuestPage() {
   const [sel, setSel] = useState(new Set());
   const [orig, setOrig] = useState(false);
   const [view, setView] = useState(null);
+  const [swipeX, setSwipeX] = useState(0);
   const [busy, setBusy] = useState(false);
   const cam = useRef(null), pick = useRef(null), sortRef = useRef(null);
+  const sentinelRef = useRef(null), pendingNextRef = useRef(null);
+  const touchStartRef = useRef(null);
 
   useEffect(() => {
     api(`/guest/${token}`).then((info) => {
@@ -154,16 +157,66 @@ export default function GuestPage() {
     return m;
   }, [res, allData.items]);
 
+  const hasMore = (tab === "all" || tab === "person") && allData.loaded && allData.items.length < allData.total;
+
+  // Auto-advance lightbox when a requested next page finishes loading.
+  useEffect(() => {
+    if (pendingNextRef.current === null) return;
+    if (allData.items.length > pendingNextRef.current) {
+      setView(pendingNextRef.current);
+      pendingNextRef.current = null;
+    } else if (!allData.loading) {
+      pendingNextRef.current = null;
+    }
+  }, [allData.items.length, allData.loading]);
+
+  // Infinite scroll: automatically load more photos when nearing the bottom of the grid.
+  useEffect(() => {
+    if (!hasMore || allData.loading || !sentinelRef.current) return;
+    const obs = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting && !allData.loading) {
+          loadPhotos(allData.items.length, sort, tab === "person" ? selectedPerson : null);
+        }
+      },
+      { rootMargin: "320px" }
+    );
+    obs.observe(sentinelRef.current);
+    return () => obs.disconnect();
+  }, [hasMore, allData.loading, allData.items.length, sort, tab, selectedPerson, loadPhotos]);
+
+  const goPrev = useCallback(() => {
+    setView((v) => (v !== null && v > 0 ? v - 1 : v));
+  }, []);
+
+  const goNext = useCallback(() => {
+    if (view === null) return;
+    if (view < visibleItems.length - 1) {
+      setView(view + 1);
+      // Prefetch next page in the background when close to the end.
+      if (hasMore && !allData.loading && view >= visibleItems.length - 4) {
+        loadPhotos(allData.items.length, sort, tab === "person" ? selectedPerson : null);
+      }
+      return;
+    }
+    if (hasMore) {
+      pendingNextRef.current = visibleItems.length;
+      if (!allData.loading) {
+        loadPhotos(allData.items.length, sort, tab === "person" ? selectedPerson : null);
+      }
+    }
+  }, [view, visibleItems.length, hasMore, allData.loading, allData.items.length, sort, tab, selectedPerson, loadPhotos]);
+
   useEffect(() => {
     if (view === null) return;
     const onKey = (e) => {
       if (e.key === "Escape") setView(null);
-      if (e.key === "ArrowRight") setView((v) => Math.min(v + 1, visibleItems.length - 1));
-      if (e.key === "ArrowLeft") setView((v) => Math.max(v - 1, 0));
+      if (e.key === "ArrowRight") goNext();
+      if (e.key === "ArrowLeft") goPrev();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [view, visibleItems.length]);
+  }, [view, goNext, goPrev]);
 
   async function openConsent() {
     setProblem("");
@@ -567,14 +620,16 @@ export default function GuestPage() {
         ))}
       </div>
 
-      {(tab === "all" || tab === "person") && allData.loaded && allData.items.length < allData.total && (
-        <button
-          className="btn-ghost mt-4 w-full py-3"
-          disabled={allData.loading}
-          onClick={() => loadPhotos(allData.items.length, sort, tab === "person" ? selectedPerson : null)}
-        >
-          {allData.loading ? "Loading…" : `Load more (${allData.total - allData.items.length} left)`}
-        </button>
+      {hasMore && (
+        <div ref={sentinelRef} className="mt-4">
+          <button
+            className="btn-ghost w-full py-3"
+            disabled={allData.loading}
+            onClick={() => loadPhotos(allData.items.length, sort, tab === "person" ? selectedPerson : null)}
+          >
+            {allData.loading ? "Loading more photos…" : `Load more (${allData.total - allData.items.length} left)`}
+          </button>
+        </div>
       )}
 
       {visibleItems.length === 0 && !((tab === "all" || tab === "person") && allData.loading) && (
@@ -608,10 +663,68 @@ export default function GuestPage() {
               <button className="rounded-xl border border-white/40 px-4 py-2" onClick={() => setView(null)} autoFocus>Close</button>
             </div>
           </div>
-          <div className="relative flex-1 overflow-hidden">
-            <img src={visibleItems[view].preview_url} alt={visibleItems[view].filename || `Photo ${view + 1}`} className="h-full w-full object-contain" />
-            {view > 0 && <button aria-label="Previous photo" className="absolute left-2 top-1/2 h-12 w-12 -translate-y-1/2 rounded-full bg-white/20 text-2xl" onClick={() => setView(view - 1)}>‹</button>}
-            {view < visibleItems.length - 1 && <button aria-label="Next photo" className="absolute right-2 top-1/2 h-12 w-12 -translate-y-1/2 rounded-full bg-white/20 text-2xl" onClick={() => setView(view + 1)}>›</button>}
+          <div
+            className="relative flex-1 overflow-hidden touch-pan-y select-none"
+            onTouchStart={(e) => {
+              const t = e.touches[0];
+              touchStartRef.current = { x: t.clientX, y: t.clientY, lock: null };
+              setSwipeX(0);
+            }}
+            onTouchMove={(e) => {
+              const st = touchStartRef.current;
+              if (!st) return;
+              const t = e.touches[0];
+              const dx = t.clientX - st.x;
+              const dy = t.clientY - st.y;
+              if (!st.lock) {
+                if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+                st.lock = Math.abs(dx) > Math.abs(dy) ? "x" : "y";
+              }
+              if (st.lock === "x") setSwipeX(dx);
+            }}
+            onTouchEnd={() => {
+              const st = touchStartRef.current;
+              touchStartRef.current = null;
+              if (st?.lock === "x") {
+                if (swipeX <= -50) goNext();
+                else if (swipeX >= 50) goPrev();
+              }
+              setSwipeX(0);
+            }}
+            onTouchCancel={() => {
+              touchStartRef.current = null;
+              setSwipeX(0);
+            }}
+          >
+            <img
+              src={visibleItems[view].preview_url}
+              alt={visibleItems[view].filename || `Photo ${view + 1}`}
+              draggable={false}
+              style={{
+                transform: swipeX ? `translateX(${swipeX}px)` : undefined,
+                transition: swipeX ? "none" : "transform 180ms ease-out",
+              }}
+              className="h-full w-full object-contain"
+            />
+            {view > 0 && (
+              <button
+                aria-label="Previous photo"
+                className="absolute left-2 top-1/2 h-12 w-12 -translate-y-1/2 rounded-full bg-white/20 text-2xl"
+                onClick={goPrev}
+              >
+                ‹
+              </button>
+            )}
+            {(view < visibleItems.length - 1 || hasMore) && (
+              <button
+                aria-label="Next photo"
+                disabled={allData.loading && view === visibleItems.length - 1}
+                className="absolute right-2 top-1/2 h-12 w-12 -translate-y-1/2 rounded-full bg-white/20 text-2xl disabled:opacity-50"
+                onClick={goNext}
+              >
+                {allData.loading && view === visibleItems.length - 1 ? "…" : "›"}
+              </button>
+            )}
           </div>
         </div>
       )}
