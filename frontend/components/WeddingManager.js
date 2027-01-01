@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, uploadFile } from "@/lib/api";
 import { Badge } from "@/components/ui";
 import PhotoManager from "@/components/PhotoManager";
+import ProcessorTokensPanel from "@/components/ProcessorTokensPanel";
 import { GuestRequests, StatsPanel, SupportPanel } from "@/components/EventPanels";
 
 const day = (d) => (d ? d.slice(0, 10) : "");
@@ -218,6 +219,7 @@ export default function WeddingManager({ id, me, backHref }) {
         </section>
 
         <PhotoManager wedding={w} me={me} />
+        <ProcessorTokensPanel id={id} />
         <StatsPanel id={id} />
         <GuestRequests id={id} />
         {me.role === "photographer" && <SupportPanel id={id} />}

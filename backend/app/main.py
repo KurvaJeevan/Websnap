@@ -8,7 +8,7 @@ from sqlalchemy.exc import OperationalError
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api import (admin, admin_ops, auth, developer, developer_ops, event_ops, guest, photographer, photos,
-                     support, weddings)
+                     processor, support, weddings)
 from app.core.config import settings
 from app.core.permissions import seed_roles_and_permissions
 from app.db import models  # noqa: F401  (register tables)
@@ -44,9 +44,10 @@ async def lifespan(_):
 app = FastAPI(title="WedSnap API", lifespan=lifespan,
               docs_url=None if settings.app_env == "production" else "/docs")
 app.add_middleware(CORSMiddleware, allow_origins=[settings.frontend_origin], allow_credentials=True,
-                   allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"], allow_headers=["Content-Type", "X-CSRF-Token", "X-Consent-Version"])
+                   allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+                   allow_headers=["Content-Type", "X-CSRF-Token", "X-Consent-Version", "X-Processor-Token"])
 for r in (auth.router, developer.router, developer_ops.router, admin.router, admin_ops.router, photographer.router,
-          weddings.router, event_ops.router, support.router, photos.router, guest.router):
+          weddings.router, event_ops.router, support.router, photos.router, processor.router, guest.router):
     app.include_router(r, prefix="/api")
 
 

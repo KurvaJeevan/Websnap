@@ -212,6 +212,47 @@ class GoogleDriveStorage(PhotoStorage):
                 media_body=media, fields="id").execute()["id"]
         return self._run(go)
 
+    def create_resumable_upload_url(
+        self,
+        folder_id: str,
+        name: str,
+        mime_type: str,
+        size_bytes: int,
+        app_properties: dict[str, str] | None = None,
+    ) -> str:
+        """Create a single-file Google Drive resumable upload URL without exposing OAuth tokens."""
+        from google.auth.transport.requests import AuthorizedSession
+
+        def go():
+            creds = self._get_credentials()
+            authed = AuthorizedSession(creds)
+            metadata: dict = {"name": name, "parents": [folder_id]}
+            if app_properties:
+                metadata["appProperties"] = app_properties
+            headers = {
+                "Content-Type": "application/json; charset=UTF-8",
+                "X-Upload-Content-Type": mime_type or "application/octet-stream",
+                "X-Upload-Content-Length": str(int(size_bytes)),
+            }
+            resp = authed.post(
+                "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id",
+                json=metadata,
+                headers=headers,
+                timeout=20,
+            )
+            if resp.status_code == 401:
+                raise StorageAuthError("Google Drive needs to be reconnected.")
+            if resp.status_code in TRANSIENT:
+                raise StorageUnavailable(f"Google Drive is busy (HTTP {resp.status_code}).")
+            if resp.status_code >= 400:
+                raise StorageError(f"Could not start Drive upload (HTTP {resp.status_code}).")
+            url = resp.headers.get("Location")
+            if not url:
+                raise StorageError("Google Drive did not return an upload URL.")
+            return url
+
+        return self._run(go)
+
     def read_original(self, ref):
         from googleapiclient.http import MediaIoBaseDownload
 

@@ -168,6 +168,20 @@ class QRAccessToken(Base):
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime)
 
 
+class ProcessorToken(Base):
+    """Scoped token letting one remote laptop processor upload & index for ONE wedding only."""
+    __tablename__ = "processor_tokens"
+    id: Mapped[str] = pk()
+    wedding_id: Mapped[str] = mapped_column(ForeignKey("weddings.id", ondelete="CASCADE"), index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    label: Mapped[str] = mapped_column(String(80), default="Laptop processor")
+    created_by: Mapped[str | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
 class UploadJob(Base):
     __tablename__ = "upload_jobs"
     id: Mapped[str] = pk()
