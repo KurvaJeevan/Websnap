@@ -76,7 +76,6 @@ export default function GuestPage() {
   useEffect(() => {
     api(`/guest/${token}`).then((info) => {
       setW(info);
-      setOrig(Boolean(info.original_allowed));
       if (info.mode === "gallery") setTab("all");
     }).catch((e) => setFatal(e.message));
   }, [token]);
@@ -117,9 +116,6 @@ export default function GuestPage() {
         loaded: true,
         loading: false,
       }));
-      if (d.original_allowed !== undefined && offset === 0 && !res) {
-        setOrig(Boolean(d.original_allowed));
-      }
     } catch (e) {
       setProblem(e.message);
       setAllData((prev) => ({ ...prev, loading: false }));
@@ -260,7 +256,6 @@ export default function GuestPage() {
       if (!r.ok) throw new Error(typeof d.detail === "string" ? d.detail : "Something went wrong. Please try again.");
       setRes(d);
       setSelectedPerson(null);
-      setOrig(Boolean(d.original_allowed));
       setTab("face");
       setStep("results");
     } catch (e) { setProblem(e.message); setStep("selfie"); }
